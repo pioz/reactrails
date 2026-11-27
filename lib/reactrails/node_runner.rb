@@ -3,7 +3,7 @@ require "json"
 
 class NodeRunner
   WRAPPER_JS = <<~JS.freeze
-    (async () => {
+    (async (funcName, args) => {
       const getTargetFunction = (name) => {
         // Try globalThis.<name>
         if (typeof globalThis !== 'undefined' && typeof globalThis[name] === 'function') {
@@ -17,22 +17,6 @@ class NodeRunner
           return exports[name]
         }
         return null
-      }
-
-      const funcName = process.env.RUN_NODE_FUNC
-      const argsJson = process.env.RUN_NODE_ARGS || '[]'
-      let args
-
-      try {
-        args = JSON.parse(argsJson)
-      } catch (e) {
-        const payload = JSON.stringify({
-          ok: false,
-          error: `Invalid arguments: ${e.message}`,
-          stack: e.stack || null
-        })
-        process.stdout.write(payload)
-        process.exit(0)
       }
 
       const fn = getTargetFunction(funcName)
@@ -59,7 +43,7 @@ class NodeRunner
         process.stdout.write(payload)
         process.exit(0)
       }
-    })()
+    })
   JS
 
   class NodeError < StandardError; end
@@ -101,13 +85,13 @@ class NodeRunner
   def call(func, *params)
     raise NodeError, "No JS bundle compiled. Call #compile first." if @js_source.nil?
 
-    env = {
-      "RUN_NODE_FUNC" => func.to_s,
-      "RUN_NODE_ARGS" => JSON.generate(params)
-    }
-
-    js_script = "#{@js_source}\n#{WRAPPER_JS}"
-    stdout, stderr, status = Open3.capture3(env, @node_binary_path, stdin_data: js_script)
+    # The function name and its arguments are written into the script sent on
+    # stdin as JSON literals (JSON is valid JavaScript). They must not travel
+    # through environment variables or command line arguments: the OS caps
+    # their size (128 KB per string on Linux) and spawning Node fails with
+    # Errno::E2BIG when the props are large.
+    js_script = "#{@js_source}\n#{WRAPPER_JS.strip}(#{JSON.generate(func.to_s)}, #{JSON.generate(params)})"
+    stdout, stderr, status = Open3.capture3(@node_binary_path, stdin_data: js_script)
 
     # If Node exits with non-zero status we still try to parse stdout,
     # but if stdout is empty, we raise with stderr.

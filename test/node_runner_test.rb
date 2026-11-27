@@ -137,4 +137,44 @@ class NodeRunnerTest < ActiveSupport::TestCase
 
     assert_equal 5, result
   end
+
+  test "calls a JS function with arguments larger than the OS limit for environment variables" do
+    node_binary_path = begin
+      NodeRunner.find_node_binary
+    rescue NodeRunner::NodeError
+      skip "Node.js not available on this system"
+    end
+
+    js_bundle = <<~JS
+      globalThis.stringLength = (string) => string.length;
+    JS
+
+    # Linux caps a single environment string at 128 KB and macOS caps the
+    # whole environment at 1 MB: beyond that, spawning Node raises Errno::E2BIG
+    large_argument = "x" * 2_000_000
+
+    runner = NodeRunner.new(node_binary_path: node_binary_path).compile(js_bundle)
+    result = runner.call("stringLength", large_argument)
+
+    assert_equal 2_000_000, result
+  end
+
+  test "passes arguments containing quotes, newlines and line separators unchanged" do
+    node_binary_path = begin
+      NodeRunner.find_node_binary
+    rescue NodeRunner::NodeError
+      skip "Node.js not available on this system"
+    end
+
+    js_bundle = <<~JS
+      globalThis.echo = (value) => value;
+    JS
+
+    tricky_argument = { "text" => "\"quoted\" `backtick` ${interpolation}\n\u2028\u2029 </script> \\ è" }
+
+    runner = NodeRunner.new(node_binary_path: node_binary_path).compile(js_bundle)
+    result = runner.call("echo", tricky_argument)
+
+    assert_equal tricky_argument, result
+  end
 end
